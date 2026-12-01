@@ -1,117 +1,112 @@
 # Cartlow Incremental ETL Pipeline
 
-A Python ETL pipeline that incrementally extracts Cartlow order records from MariaDB, transforms each chunk, loads it into PostgreSQL, and optionally requests a Metabase schema refresh.
+![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python) ![ETL](https://img.shields.io/badge/Pipeline-Incremental%20ETL-success) ![Databases](https://img.shields.io/badge/Databases-MariaDB%20%7C%20PostgreSQL-blue)
+
+A Python pipeline that incrementally extracts Cartlow order records from **MariaDB**, transforms data in chunks, loads it into **PostgreSQL**, and can optionally request a Metabase schema refresh.
 
 ## Architecture
 
-```text
-MariaDB: cartlow_prod.orders
-          |
-          v
-extract.py — parameterized query using saved last_id
-          |
-          v
-transformation.py — chunk cleanup and normalization
-          |
-          v
-load.py — PostgreSQL append + atomic high-water-mark update
-          |
-          v
-PostgreSQL: orders + pipeline_state
-          |
-          v
-Optional Metabase schema synchronization
+```mermaid
+flowchart TD
+ A[MariaDB source orders] --> B[Extract rows after last_id]
+ B --> C[Chunk transformation]
+ C --> D[PostgreSQL transaction]
+ D --> E[Append order records]
+ D --> F[Update pipeline high-water mark]
+ E --> G[Target database]
+ F --> G
+ G --> H{Metabase configured?}
+ H -->|Yes| I[Optional schema sync]
+ H -->|No| J[Finish cycle]
+ I --> J
 ```
 
 ## Requirements
-
-- Python 3.12 (matches `.python-version` and `pyproject.toml`)
-- MariaDB source database with read access to `cartlow_prod.orders`
-- PostgreSQL target database with create/insert/update permissions
-- Optional Metabase instance and account authorized to request schema synchronization
+- Python 3.12.
+- MariaDB source access to `cartlow_prod.orders`.
+- PostgreSQL target permissions for required schema and inserts.
+- Optional Metabase instance and credentials.
 
 ## Setup
 
-1. Create a virtual environment and install dependencies:
+```bash
+git clone https://github.com/M-Abdullah-Shahzad/cartlow-etl-schedule.git
+cd cartlow-etl-schedule
+python -m venv .venv
+```
 
-   ```bash
-   python -m venv .venv
-   # Windows PowerShell
-   .\.venv\Scripts\Activate.ps1
-   # macOS / Linux
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
+Activate:
 
-2. Copy `.env.example` to `.env` and configure:
+```powershell
+# Windows
+.\.venv\Scripts\Activate.ps1
+```
 
-   - `SOURCE_DATABASE_URL` — SQLAlchemy MariaDB connection URL
-   - `TARGET_DATABASE_URL` — SQLAlchemy PostgreSQL connection URL
+```bash
+# macOS/Linux
+source .venv/bin/activate
+```
 
-3. Optional Metabase configuration:
+Install:
 
-   - `METABASE_URL`
-   - `METABASE_USERNAME`
-   - `METABASE_PASSWORD`
-   - `METABASE_DATABASE_ID`
+```bash
+pip install -r requirements.txt
+```
 
-   Leave these unset to skip Metabase synchronization.
+Copy `.env.example` to `.env` and configure `SOURCE_DATABASE_URL` and `TARGET_DATABASE_URL`. Optional Metabase variables are `METABASE_URL`, `METABASE_USERNAME`, `METABASE_PASSWORD` and `METABASE_DATABASE_ID`. Leave them unset to skip schema sync. Never commit populated credentials.
 
-## Run once
+## Run once or schedule
+
+One incremental cycle:
 
 ```bash
 python schedule.py
 ```
 
-By default, the pipeline executes one incremental cycle and exits.
+For recurring runs, set a positive interval:
 
-## Enable recurring execution
-
-Set `ETL_INTERVAL_MINUTES` to a positive integer in `.env` or the process environment:
-
-```text
+```env
 ETL_INTERVAL_MINUTES=30
 ```
 
-Then run `python schedule.py`. The process stays active and runs the ETL at the configured interval. Set the value back to `0` for one-shot execution.
+Then run `python schedule.py`. Set it to `0` for one-shot mode.
 
-## Diagnostic
+## Diagnostics and tests
+
+Diagnostic:
 
 ```bash
 python test.py
 ```
 
-The diagnostic compares the maximum order IDs in the source and target databases. It uses the same environment variables and does not print connection strings or credentials.
-
-## Operational behavior
-
-- The source query is parameterized and selects IDs greater than the saved high-water mark.
-- Source rows are processed in chunks.
-- The target insert and high-water-mark update occur in the same database transaction.
-- The load uses bounded multi-row inserts to avoid oversized PostgreSQL statements.
-- Database engines and source connections are closed/disposed after each ETL cycle.
-- Metabase synchronization is optional and skipped when its configuration is incomplete.
-- Scheduling is opt-in; a default run does not remain active.
-
-## Tests
-
-Install development tooling and run the unit tests:
+Development tests:
 
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The tests use an in-memory SQLite database to verify transformation and transactional high-water-mark behavior. They do not connect to production systems.
+The documented unit tests use in-memory SQLite for transformation and transactional high-water-mark behaviour; they do not connect to production systems.
+
+| Validation | Expected result |
+|---|---|
+| Missing source/target URL | Clear configuration failure |
+| Empty source range | Cycle completes without duplicate inserts |
+| Incremental extraction | Only IDs above saved high-water mark are selected |
+| Transformation | Chunk is normalized consistently |
+| Transaction | Target inserts and state update commit together |
+| Failure during load | Transaction rolls back; state does not advance |
+| Metabase unset | Optional sync is skipped |
+
+## Operational notes
+- Parameterized extraction uses the saved last ID.
+- Chunking bounds memory use.
+- Insert and high-water-mark update share a target transaction.
+- Metabase sync is optional.
+- The diagnostic is not a substitute for a production reconciliation and monitoring strategy.
 
 ## Security
+Never commit database URLs, passwords, API tokens or exports. Rotate any credentials that have ever been committed; deleting a secret from the latest README does not remove it from Git history.
 
-Never commit `.env`, production connection strings, API tokens, private keys, or database exports. The values previously committed to this repository must be rotated with the relevant database and service owners. Removing a value from the latest source does not remove it from Git history.
-
-## Repository layout
-
-- `extract.py` — database engines, pipeline state, and chunk extraction
-- `transformation.py` — deterministic chunk transformation
-- `load.py` — transactional PostgreSQL load and state update
-- `schedule.py` — one-shot runner, optional scheduler, and Metabase sync
-- `test.py` — connection and high-water-mark diagnostic
+## License
+See repository for licensing terms.
